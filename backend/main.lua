@@ -34,7 +34,7 @@ function countSteamGuides(appid, language)
         timeout = 10,
         follow_redirects = true,
         verify_ssl = true,
-        user_agent = "AchievementGuides/0.6",
+        user_agent = "AchievementGuides",
     })
     if not response then error("steamcommunity.com: " .. tostring(reason)) end
     if response.status ~= 200 then return 0 end
@@ -48,10 +48,44 @@ function countSteamGuides(appid, language)
     return count
 end
 
+local RELEASE_URL = "https://api.github.com/repos/JuanPabloDV/achievement-guides/releases/latest"
+local DAY = 24 * 60 * 60
+
+-- Latest release on GitHub ("1.2.3"), or "" when unknown. Asks at most once a
+-- day, failures included; the answer is kept in the plugin config.
+---@ffi
+---@return string
+function latestRelease()
+    local known = millennium.config.get("latestVersion")
+    if type(known) ~= "string" then known = "" end
+    if millennium.config.get("updateNotices") == false then return known end
+    local now = os.time()
+    local checked = tonumber(millennium.config.get("updateCheckedAt")) or 0
+    if now >= checked and now - checked < DAY then return known end
+    millennium.config.set("updateCheckedAt", now)
+    local ok, response = pcall(http.request, RELEASE_URL, {
+        timeout = 10,
+        follow_redirects = true,
+        verify_ssl = true,
+        user_agent = "AchievementGuides",
+        headers = { ["Accept"] = "application/vnd.github+json" },
+    })
+    if not ok or not response or response.status ~= 200 then return known end
+    local release = tostring(response.body):match('"tag_name"%s*:%s*"v?(%d+%.%d+%.%d+)"')
+    if not release then return known end
+    if release ~= known then millennium.config.set("latestVersion", release) end
+    return release
+end
+
+local defaults = {
+    steamLanguageGuides = true,
+    updateNotices = true,
+}
+
 return {
     on_load = function()
-        if millennium.config.get("steamLanguageGuides") == nil then
-            millennium.config.set("steamLanguageGuides", true)
+        for key, value in pairs(defaults) do
+            if millennium.config.get(key) == nil then millennium.config.set(key, value) end
         end
         millennium.ready()
     end,

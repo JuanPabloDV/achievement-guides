@@ -1,7 +1,7 @@
 [plugin]
 id = "local.achievement-guides"
 name = "Achievement Guides"
-version = "0.6.0"
+version = "0.7.0"
 author = "Juan Pablo"
 description = "Guide and video search buttons on the Steam achievements page."
 
