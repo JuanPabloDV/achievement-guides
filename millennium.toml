@@ -1,0 +1,16 @@
+[plugin]
+id = "local.achievement-guides"
+name = "Achievement Guides"
+version = "0.5.0"
+author = "Juan Pablo"
+description = "Guide and video search buttons on the Steam achievements page."
+
+[backend]
+entry = "backend/main.lua"
+sources = ["backend/**/*.lua"]
+
+[frontend]
+entry = "frontend/index.tsx"
+
+[compiler]
+output_path = "dist/achievement-guides.star"

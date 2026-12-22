@@ -1,0 +1,240 @@
+// Adds a "Guide" button to the achievements page header and a "Video" button
+// to every achievement row of the Steam library (main window).
+
+declare const g_PopupManager: { GetExistingPopup(name: string): { m_popup?: Window } | undefined } | undefined;
+declare const appStore: { GetAppOverviewByAppID(appid: number): { display_name?: string } | undefined } | undefined;
+
+export type GuideLanguage = 'pt' | 'en';
+type Language = GuideLanguage;
+
+interface RowProps {
+  appid: number;
+  achievement: { api_name: string; name: string };
+}
+
+const STYLE_ID = 'achievement-guides-style';
+const ROW_MARK = 'data-achievement-guides';
+const GUIDE_CLASS = 'ag-guide';
+
+const css = `
+.ag-btn{all:unset;box-sizing:border-box;cursor:pointer;font:600 12px/1 "Motiva Sans",Arial,sans-serif;color:#dfe3e6;
+  background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.14);border-radius:4px;padding:6px 10px;white-space:nowrap}
+.ag-btn:hover,.ag-btn:focus-visible{background:rgba(255,255,255,.22);color:#fff}
+.ag-btn.ag-video{flex:none;align-self:center;margin-left:8px;padding:3px 8px;font-size:11px;opacity:0;transition:opacity .12s}
+[data-tableindex]:hover .ag-btn.ag-video,.ag-btn.ag-video:focus-visible{opacity:1}
+.ag-btn.${GUIDE_CLASS}{flex:none;order:99;margin-left:4px}
+.ag-btn.${GUIDE_CLASS}.ag-fallback{align-self:flex-start;margin-top:6px}
+`;
+
+const labels = {
+  pt: { video: '▶ Vídeo', videoTitle: 'Pesquisar esta conquista no YouTube', guide: 'Guia', guideTitle: 'Abrir o guia de conquistas deste jogo' },
+  en: { video: '▶ Video', videoTitle: 'Search this achievement on YouTube', guide: 'Guide', guideTitle: 'Open the achievement guide for this game' },
+};
+
+export function languageFrom(steamLanguage: string): Language {
+  return /^(brazilian|portuguese)/i.test(steamLanguage) ? 'pt' : 'en';
+}
+
+export function videoUrl(game: string, achievement: string) {
+  return 'https://www.youtube.com/results?search_query=' + encodeURIComponent(`${game} ${achievement}`.trim());
+}
+
+export const steamLanguageCodes = ['english', 'brazilian', 'portuguese', 'spanish', 'latam', 'french', 'german', 'italian',
+  'japanese', 'koreana', 'polish', 'russian', 'schinese', 'tchinese', 'turkish', 'ukrainian', 'czech', 'danish', 'dutch',
+  'finnish', 'greek', 'hungarian', 'norwegian', 'romanian', 'swedish', 'thai', 'vietnamese', 'bulgarian', 'arabic', 'indonesian'];
+
+export function steamGuidesUrl(appid: number, steamLanguage?: string) {
+  const base = `https://steamcommunity.com/app/${appid}/guides/?browsefilter=toprated&requiredtags%5B%5D=Achievements`;
+  return steamLanguage ? `${base}&requiredtags%5B%5D=${encodeURIComponent(steamLanguage)}` : base;
+}
+
+const guidePhrases: Record<string, string> = {
+  brazilian: 'guia de troféus', portuguese: 'guia de troféus', spanish: 'guía de trofeos', latam: 'guía de trofeos',
+  french: 'guide des trophées', german: 'Trophäen Leitfaden', italian: 'guida trofei', polish: 'poradnik trofea',
+  russian: 'гайд по трофеям', ukrainian: 'гайд по трофеях', turkish: 'kupa rehberi',
+};
+
+export function webGuideUrl(game: string, steamLanguage?: string) {
+  const phrase = (steamLanguage && guidePhrases[steamLanguage]) || 'trophy guide roadmap';
+  // DuckDuckGo's "\" prefix jumps straight to the first result.
+  return 'https://duckduckgo.com/?q=' + encodeURIComponent('\\' + `${game} ${phrase}`);
+}
+
+
+function fiberOf(element: Element): any {
+  const key = Object.keys(element).find(name => name.startsWith('__reactFiber'));
+  return key ? (element as any)[key] : undefined;
+}
+
+function rowProps(row: Element): RowProps | undefined {
+  let fiber = fiberOf(row);
+  for (let depth = 0; depth < 5 && fiber; depth++, fiber = fiber.return) {
+    const props = fiber.memoizedProps;
+    if (props && typeof props.appid === 'number' && props.achievement && typeof props.achievement.api_name === 'string') return props;
+  }
+  return undefined;
+}
+
+function gameName(appid: number) {
+  try { return appStore?.GetAppOverviewByAppID(appid)?.display_name ?? ''; } catch { return ''; }
+}
+
+function openExternal(url: string) {
+  const client = (window as any).SteamClient;
+  if (client?.System?.OpenInSystemBrowser) client.System.OpenInSystemBrowser(url);
+  else window.open(url, '_blank');
+}
+
+function openInSteam(url: string) {
+  const client = (window as any).SteamClient;
+  if (client?.URL?.ExecuteSteamURL) client.URL.ExecuteSteamURL('steam://openurl/' + url);
+  else openExternal(url);
+}
+
+const guideCounts = new Map<string, Promise<number>>();
+
+function steamGuideCount(appid: number, steamLanguage = '') {
+  const key = `${appid}:${steamLanguage}`;
+  let request = guideCounts.get(key);
+  if (!request) {
+    request = backend.countSteamGuides(appid, steamLanguage).then(Number)
+      .catch(() => { guideCounts.delete(key); return -1; });
+    guideCounts.set(key, request);
+  }
+  return request;
+}
+
+// Order: Steam guides tagged "Achievements" in the Steam language (when that
+// option is on), then Steam guides in any language, then a web search.
+async function openGuide(appid: number, game: string, steamLanguage: string | undefined) {
+  if (steamLanguage && await steamGuideCount(appid, steamLanguage) > 0) return openInSteam(steamGuidesUrl(appid, steamLanguage));
+  if (await steamGuideCount(appid) > 0) return openInSteam(steamGuidesUrl(appid));
+  openExternal(webGuideUrl(game, steamLanguage));
+}
+
+function button(doc: Document, className: string, label: string, title: string, onClick: () => void) {
+  const element = doc.createElement('button');
+  element.className = `ag-btn ${className}`;
+  element.type = 'button';
+  element.textContent = label;
+  element.title = title;
+  const stop = (event: Event) => event.stopPropagation();
+  element.addEventListener('mousedown', stop, true);
+  element.addEventListener('pointerdown', stop, true);
+  element.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); onClick(); }, true);
+  return element;
+}
+
+// The achievements page title shows the game name; find the one that sits
+// above the achievement list (not the library page behind the modal).
+function findTitle(row: Element, game: string): Element | undefined {
+  for (let node: Element | null = row.parentElement; node; node = node.parentElement) {
+    const match = [...node.querySelectorAll('h1, h2, h3, div, span')]
+      .find(element => element.childElementCount === 0 && element.textContent?.trim() === game && !element.closest('[data-tableindex]'));
+    if (match) return match;
+    if (node === node.ownerDocument.body) break;
+  }
+  return undefined;
+}
+
+// The filter bar ("Show global stats", "Pin achievements", filters, search) is
+// rendered by a component whose props include setTypeFilter. Its first child
+// holds the two toggles; the Guide button goes right after them.
+function findToggleGroup(doc: Document): Element | undefined {
+  const ElementType = doc.defaultView?.Element ?? Element;
+  for (const input of doc.querySelectorAll('input')) {
+    let fiber = fiberOf(input);
+    for (let depth = 0; depth < 25 && fiber; depth++, fiber = fiber.return) {
+      if (typeof fiber.memoizedProps?.setTypeFilter !== 'function') continue;
+      let child = fiber.child;
+      while (child && !(child.stateNode instanceof ElementType)) child = child.child;
+      const bar = child?.stateNode as Element | undefined;
+      return bar?.firstElementChild ?? undefined;
+    }
+  }
+  return undefined;
+}
+
+export function startGuides(getLanguage: () => Language, getGuideLanguage: () => string | undefined) {
+  let observedDoc: Document | undefined;
+  let observer: MutationObserver | undefined;
+  let scheduled = false;
+
+  const scan = (doc: Document) => {
+    scheduled = false;
+    const language = getLanguage();
+    const text = labels[language];
+    let headerRow: { row: Element; appid: number } | undefined;
+    for (const row of doc.querySelectorAll(`[data-tableindex]:not([${ROW_MARK}])`)) {
+      const props = rowProps(row);
+      row.setAttribute(ROW_MARK, props ? '1' : '0');
+      if (!props) continue;
+      // Read the props again on click: the virtualized list can reuse a row element.
+      const video = button(doc, 'ag-video', text.video, text.videoTitle, () => {
+        const current = rowProps(row) ?? props;
+        openExternal(videoUrl(gameName(current.appid), current.achievement.name));
+      });
+      // Sits right after the achievement name, so it never covers the unlock date.
+      const title = row.querySelector('h1, h2, h3');
+      if (title?.parentElement) title.after(video);
+      else row.appendChild(video);
+      headerRow ??= { row, appid: props.appid };
+    }
+    if (!headerRow) {
+      const marked = doc.querySelector(`[data-tableindex][${ROW_MARK}="1"]`);
+      const props = marked && rowProps(marked);
+      if (marked && props) headerRow = { row: marked, appid: props.appid };
+    }
+    if (!headerRow) return;
+    const appid = headerRow.appid;
+    const game = gameName(appid);
+    if (!game) return;
+    const guideLanguage = getGuideLanguage();
+    if (guideLanguage) void steamGuideCount(appid, guideLanguage);
+    void steamGuideCount(appid);
+    const toggles = findToggleGroup(doc);
+    const container = toggles ?? findTitle(headerRow.row, game)?.parentElement;
+    if (!container) return;
+    const existing = doc.querySelector(`.${GUIDE_CLASS}`) as HTMLElement | null;
+    if (existing?.dataset.appid === String(headerRow.appid) && existing.parentElement === container) return;
+    existing?.remove();
+    const guide = button(doc, toggles ? GUIDE_CLASS : `${GUIDE_CLASS} ag-fallback`, text.guide, text.guideTitle,
+      () => void openGuide(appid, game, getGuideLanguage()));
+    guide.dataset.appid = String(headerRow.appid);
+    container.appendChild(guide);
+  };
+
+  const attach = () => {
+    const doc = g_PopupManager?.GetExistingPopup('SP Desktop_uid0')?.m_popup?.document;
+    if (!doc?.body || doc === observedDoc) return;
+    observer?.disconnect();
+    observedDoc = doc;
+    if (!doc.getElementById(STYLE_ID)) {
+      const style = doc.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = css;
+      doc.head.appendChild(style);
+    }
+    const view = doc.defaultView ?? window;
+    observer = new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      view.requestAnimationFrame(() => scan(doc));
+    });
+    observer.observe(doc.body, { childList: true, subtree: true });
+    scan(doc);
+  };
+
+  attach();
+  const timer = window.setInterval(attach, 2000);
+
+  return () => {
+    window.clearInterval(timer);
+    observer?.disconnect();
+    if (observedDoc) {
+      observedDoc.getElementById(STYLE_ID)?.remove();
+      observedDoc.querySelectorAll('.ag-btn').forEach(element => element.remove());
+      observedDoc.querySelectorAll(`[${ROW_MARK}]`).forEach(element => element.removeAttribute(ROW_MARK));
+    }
+  };
+}
