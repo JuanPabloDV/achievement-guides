@@ -1,7 +1,9 @@
 // Adds a "Guide" button to the achievements page header and a "Video" button
-// to every achievement row of the Steam library (main window).
+// to every achievement row, in the Steam library (main window) and in the
+// achievements window of the in-game overlay (Shift+Tab).
 
-declare const g_PopupManager: { GetExistingPopup(name: string): { m_popup?: Window } | undefined } | undefined;
+interface SteamPopup { m_strName?: string; m_popup?: Window }
+declare const g_PopupManager: { GetPopups(): Iterable<SteamPopup> } | undefined;
 declare const appStore: { GetAppOverviewByAppID(appid: number): { display_name?: string } | undefined } | undefined;
 
 export type GuideLanguage = 'pt' | 'en';
@@ -85,6 +87,17 @@ function openExternal(url: string) {
   else window.open(url, '_blank');
 }
 
+// Steam's own way to open a page over the game. Returns false when the overlay
+// is gone or Steam changed this internal API, so callers can fall back.
+function openInOverlay(url: string, appid: number, pid: number) {
+  try {
+    const overlay = (window as any).SteamUIStore?.WindowStore?.GetOverlayInstance?.(appid, pid);
+    if (typeof overlay?.NavigateToSteamWeb !== 'function') return false;
+    overlay.NavigateToSteamWeb(url);
+    return true;
+  } catch { return false; }
+}
+
 function openInSteam(url: string) {
   const client = (window as any).SteamClient;
   if (client?.URL?.ExecuteSteamURL) client.URL.ExecuteSteamURL('steam://openurl/' + url);
@@ -106,10 +119,14 @@ function steamGuideCount(appid: number, steamLanguage = '') {
 
 // Order: Steam guides tagged "Achievements" in the Steam language (when that
 // option is on), then Steam guides in any language, then a web search.
-async function openGuide(appid: number, game: string, steamLanguage: string | undefined) {
-  if (steamLanguage && await steamGuideCount(appid, steamLanguage) > 0) return openInSteam(steamGuidesUrl(appid, steamLanguage));
-  if (await steamGuideCount(appid) > 0) return openInSteam(steamGuidesUrl(appid));
-  openExternal(webGuideUrl(game, steamLanguage));
+// With an overlay pid, everything opens in the overlay browser instead.
+async function openGuide(appid: number, game: string, steamLanguage: string | undefined, overlayPid?: number) {
+  const open = (url: string, fallback: (url: string) => void) => {
+    if (overlayPid === undefined || !openInOverlay(url, appid, overlayPid)) fallback(url);
+  };
+  if (steamLanguage && await steamGuideCount(appid, steamLanguage) > 0) return open(steamGuidesUrl(appid, steamLanguage), openInSteam);
+  if (await steamGuideCount(appid) > 0) return open(steamGuidesUrl(appid), openInSteam);
+  open(webGuideUrl(game, steamLanguage), openExternal);
 }
 
 function button(doc: Document, className: string, label: string, title: string, onClick: () => void) {
@@ -155,13 +172,24 @@ function findToggleGroup(doc: Document): Element | undefined {
   return undefined;
 }
 
-export function startGuides(getLanguage: () => Language, getGuideLanguage: () => string | undefined) {
-  let observedDoc: Document | undefined;
-  let observer: MutationObserver | undefined;
-  let scheduled = false;
+// The library lives in the main window; the overlay shows achievements in a
+// window of its own, named "Achievements_<id>_uid<game pid>".
+function achievementWindows() {
+  const windows = new Map<Document, number | undefined>();
+  for (const popup of g_PopupManager?.GetPopups() ?? []) {
+    const name = popup.m_strName ?? '';
+    const overlay = /^Achievements_.*_uid(\d+)$/.exec(name);
+    if (name !== 'SP Desktop_uid0' && !overlay) continue;
+    const doc = popup.m_popup?.document;
+    if (doc?.body) windows.set(doc, overlay ? Number(overlay[1]) : undefined);
+  }
+  return windows;
+}
 
-  const scan = (doc: Document) => {
-    scheduled = false;
+export function startGuides(getLanguage: () => Language, getGuideLanguage: () => string | undefined) {
+  const observers = new Map<Document, MutationObserver>();
+
+  const scan = (doc: Document, overlayPid: number | undefined) => {
     const language = getLanguage();
     const text = labels[language];
     let headerRow: { row: Element; appid: number } | undefined;
@@ -172,7 +200,8 @@ export function startGuides(getLanguage: () => Language, getGuideLanguage: () =>
       // Read the props again on click: the virtualized list can reuse a row element.
       const video = button(doc, 'ag-video', text.video, text.videoTitle, () => {
         const current = rowProps(row) ?? props;
-        openExternal(videoUrl(gameName(current.appid), current.achievement.name));
+        const url = videoUrl(gameName(current.appid), current.achievement.name);
+        if (overlayPid === undefined || !openInOverlay(url, current.appid, overlayPid)) openExternal(url);
       });
       // Sits right after the achievement name, so it never covers the unlock date.
       const title = row.querySelector('h1, h2, h3');
@@ -199,16 +228,12 @@ export function startGuides(getLanguage: () => Language, getGuideLanguage: () =>
     if (existing?.dataset.appid === String(headerRow.appid) && existing.parentElement === container) return;
     existing?.remove();
     const guide = button(doc, toggles ? GUIDE_CLASS : `${GUIDE_CLASS} ag-fallback`, text.guide, text.guideTitle,
-      () => void openGuide(appid, game, getGuideLanguage()));
+      () => void openGuide(appid, game, getGuideLanguage(), overlayPid));
     guide.dataset.appid = String(headerRow.appid);
     container.appendChild(guide);
   };
 
-  const attach = () => {
-    const doc = g_PopupManager?.GetExistingPopup('SP Desktop_uid0')?.m_popup?.document;
-    if (!doc?.body || doc === observedDoc) return;
-    observer?.disconnect();
-    observedDoc = doc;
+  const observe = (doc: Document, overlayPid: number | undefined) => {
     if (!doc.getElementById(STYLE_ID)) {
       const style = doc.createElement('style');
       style.id = STYLE_ID;
@@ -216,25 +241,39 @@ export function startGuides(getLanguage: () => Language, getGuideLanguage: () =>
       doc.head.appendChild(style);
     }
     const view = doc.defaultView ?? window;
-    observer = new MutationObserver(() => {
+    let scheduled = false;
+    const observer = new MutationObserver(() => {
       if (scheduled) return;
       scheduled = true;
-      view.requestAnimationFrame(() => scan(doc));
+      view.requestAnimationFrame(() => { scheduled = false; if (observers.has(doc)) scan(doc, overlayPid); });
     });
+    observers.set(doc, observer);
     observer.observe(doc.body, { childList: true, subtree: true });
-    scan(doc);
+    scan(doc, overlayPid);
+  };
+
+  // Overlay windows come and go with the game, so keep checking.
+  const attach = () => {
+    const windows = achievementWindows();
+    for (const [doc, observer] of observers) {
+      if (windows.has(doc)) continue;
+      observer.disconnect();
+      observers.delete(doc);
+    }
+    for (const [doc, overlayPid] of windows) if (!observers.has(doc)) observe(doc, overlayPid);
   };
 
   attach();
-  const timer = window.setInterval(attach, 2000);
+  const timer = window.setInterval(attach, 1000);
 
   return () => {
     window.clearInterval(timer);
-    observer?.disconnect();
-    if (observedDoc) {
-      observedDoc.getElementById(STYLE_ID)?.remove();
-      observedDoc.querySelectorAll('.ag-btn').forEach(element => element.remove());
-      observedDoc.querySelectorAll(`[${ROW_MARK}]`).forEach(element => element.removeAttribute(ROW_MARK));
+    for (const [doc, observer] of observers) {
+      observer.disconnect();
+      doc.getElementById(STYLE_ID)?.remove();
+      doc.querySelectorAll('.ag-btn').forEach(element => element.remove());
+      doc.querySelectorAll(`[${ROW_MARK}]`).forEach(element => element.removeAttribute(ROW_MARK));
     }
+    observers.clear();
   };
 }

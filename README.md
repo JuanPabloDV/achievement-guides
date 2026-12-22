@@ -23,6 +23,8 @@ Steam guides open inside Steam, sorted by top rated. The web search opens in you
 
 **▶ Video** searches YouTube for *game name + achievement name*, exactly as Steam shows them, so it follows your Steam language.
 
+Both buttons also work in the achievements window of the in-game overlay (Shift+Tab). There, guides, videos and web searches open in the overlay browser, on top of the game.
+
 The button labels follow the Steam language: Portuguese when Steam is in Portuguese, English otherwise.
 
 ### Settings
@@ -53,7 +55,7 @@ The plugin is written to `dist/achievement-guides.star`. `npm run check` runs th
 
 ### How it works
 
-- The frontend watches the main Steam window. Achievement rows are found through the React props Steam already passes them (`appid` and `achievement`), so it does not depend on Steam's hashed CSS class names.
+- The frontend watches the main Steam window and the overlay's achievements window. Achievement rows are found through the React props Steam already passes them (`appid` and `achievement`), so it does not depend on Steam's hashed CSS class names.
 - The Guide button goes into the filter bar, found through the component that owns the type filter (`setTypeFilter`). If Steam changes that bar, the button falls back to under the game title instead of disappearing.
 - The Lua backend only counts the Steam guides for a game (one request to `steamcommunity.com`, cached per game while Steam is open). It sends nothing else anywhere.
 - No Steam files are patched, so Steam updates are less likely to break it.
@@ -77,6 +79,8 @@ O **Guia** procura um guia nesta ordem:
 Os guias da Steam abrem dentro da própria Steam, ordenados pelos mais bem avaliados. A pesquisa na internet abre no seu navegador padrão.
 
 O **▶ Vídeo** pesquisa no YouTube *nome do jogo + nome da conquista*, do jeito que a Steam mostra, então segue o idioma da sua Steam.
+
+Os dois botões também funcionam na janela de conquistas do overlay (Shift+Tab). Ali, guias, vídeos e pesquisas abrem no navegador do overlay, por cima do jogo.
 
 O texto dos botões segue o idioma da Steam: português com a Steam em português, inglês nos outros idiomas.
 

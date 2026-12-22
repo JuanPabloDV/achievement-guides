@@ -34,7 +34,7 @@ function countSteamGuides(appid, language)
         timeout = 10,
         follow_redirects = true,
         verify_ssl = true,
-        user_agent = "AchievementGuides/0.5",
+        user_agent = "AchievementGuides/0.6",
     })
     if not response then error("steamcommunity.com: " .. tostring(reason)) end
     if response.status ~= 200 then return 0 end
