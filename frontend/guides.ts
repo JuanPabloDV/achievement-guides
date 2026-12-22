@@ -15,7 +15,7 @@ interface RowProps {
 }
 
 const STYLE_ID = 'achievement-guides-style';
-const ROW_MARK = 'data-achievement-guides';
+const VIDEO_CLASS = 'ag-video';
 const GUIDE_CLASS = 'ag-guide';
 
 const css = `
@@ -68,8 +68,40 @@ function fiberOf(element: Element): any {
   return key ? (element as any)[key] : undefined;
 }
 
+// React keeps two copies of each fiber, and the one stored on an element can be
+// the outdated copy. Walk down from the root to find the one on screen.
+function currentFiberOf(element: Element): any {
+  const own = fiberOf(element);
+  const path = [];
+  let top = own;
+  for (; top?.return; top = top.return) path.push(top);
+  let current = top?.stateNode?.current;
+  for (let index = path.length - 1; index >= 0 && current; index--) {
+    let child = current.child;
+    while (child && child !== path[index] && child.alternate !== path[index]) child = child.sibling;
+    current = child;
+  }
+  return current ?? own;
+}
+
+// Hidden achievements stay covered until clicked. The `hidden` field of the
+// achievement is true before and after that, so read the component inside the
+// row that decides what to show: only a covered one has the prop `hidden` on.
+function isCovered(row: Element) {
+  const pending = [currentFiberOf(row)?.child];
+  for (let visited = 0; pending.length && visited < 200;) {
+    const fiber = pending.pop();
+    if (!fiber) continue;
+    visited++;
+    const props = fiber.memoizedProps;
+    if (props?.achievement && typeof props === 'object' && 'forceVisible' in props) return props.hidden === true;
+    pending.push(fiber.sibling, fiber.child);
+  }
+  return false;
+}
+
 function rowProps(row: Element): RowProps | undefined {
-  let fiber = fiberOf(row);
+  let fiber = currentFiberOf(row);
   for (let depth = 0; depth < 5 && fiber; depth++, fiber = fiber.return) {
     const props = fiber.memoizedProps;
     if (props && typeof props.appid === 'number' && props.achievement && typeof props.achievement.api_name === 'string') return props;
@@ -193,26 +225,31 @@ export function startGuides(getLanguage: () => Language, getGuideLanguage: () =>
     const language = getLanguage();
     const text = labels[language];
     let headerRow: { row: Element; appid: number } | undefined;
-    for (const row of doc.querySelectorAll(`[data-tableindex]:not([${ROW_MARK}])`)) {
+    // Check every row each time: Steam reuses the elements when scrolling and
+    // when a hidden achievement is revealed, which also drops the button.
+    for (const row of doc.querySelectorAll('[data-tableindex]')) {
       const props = rowProps(row);
-      row.setAttribute(ROW_MARK, props ? '1' : '0');
       if (!props) continue;
+      headerRow ??= { row, appid: props.appid };
+      const title = row.querySelector('h1, h2, h3');
+      const parent = title?.parentElement ?? row;
+      const [existing, ...extra] = row.querySelectorAll(`.${VIDEO_CLASS}`);
+      extra.forEach(element => element.remove());
+      if (isCovered(row)) {
+        existing?.remove();
+        continue;
+      }
+      if (existing?.parentElement === parent) continue;
+      existing?.remove();
       // Read the props again on click: the virtualized list can reuse a row element.
-      const video = button(doc, 'ag-video', text.video, text.videoTitle, () => {
+      const video = button(doc, VIDEO_CLASS, text.video, text.videoTitle, () => {
         const current = rowProps(row) ?? props;
         const url = videoUrl(gameName(current.appid), current.achievement.name);
         if (overlayPid === undefined || !openInOverlay(url, current.appid, overlayPid)) openExternal(url);
       });
       // Sits right after the achievement name, so it never covers the unlock date.
-      const title = row.querySelector('h1, h2, h3');
-      if (title?.parentElement) title.after(video);
+      if (title) title.after(video);
       else row.appendChild(video);
-      headerRow ??= { row, appid: props.appid };
-    }
-    if (!headerRow) {
-      const marked = doc.querySelector(`[data-tableindex][${ROW_MARK}="1"]`);
-      const props = marked && rowProps(marked);
-      if (marked && props) headerRow = { row: marked, appid: props.appid };
     }
     if (!headerRow) return;
     const appid = headerRow.appid;
@@ -272,7 +309,6 @@ export function startGuides(getLanguage: () => Language, getGuideLanguage: () =>
       observer.disconnect();
       doc.getElementById(STYLE_ID)?.remove();
       doc.querySelectorAll('.ag-btn').forEach(element => element.remove());
-      doc.querySelectorAll(`[${ROW_MARK}]`).forEach(element => element.removeAttribute(ROW_MARK));
     }
     observers.clear();
   };
